@@ -1,0 +1,5 @@
+build/
+*.class
+*.jar
+*.jad
+!res/Doom.jad.template

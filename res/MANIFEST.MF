@@ -1,0 +1,10 @@
+Manifest-Version: 1.0
+MIDlet-1: Doom, /icon.png, doom.DoomMIDlet
+MIDlet-Name: Doom J2ME
+MIDlet-Vendor: Devin (j92580498-max)
+MIDlet-Version: 1.0.0
+MIDlet-Description: Doom-style FPS for Sony Ericsson S500i and other JTWI phones.
+MIDlet-Icon: /icon.png
+MIDlet-Permissions: 
+MicroEdition-Configuration: CLDC-1.1
+MicroEdition-Profile: MIDP-2.0
