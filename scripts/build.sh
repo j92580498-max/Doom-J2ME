@@ -78,8 +78,18 @@ cp "$ROOT/res/MANIFEST.MF" "$JAR_DIR/META-INF/MANIFEST.MF"
 # Drop META-INF/MANIFEST.MF copied from the preverified jar
 rm -f "$JAR_DIR/META-INF/MANIFEST.MF~" || true
 
+# Embed the shareware doom1.wad if available (4.2 MB; ok for j2me-loader, too
+# big for real S500i — the user can then strip it and re-zip if needed).
+WAD_SRC="${DOOM_WAD:-/home/ubuntu/wads/doom1.wad}"
+if [[ -f "$WAD_SRC" ]]; then
+    cp "$WAD_SRC" "$JAR_DIR/doom1.wad"
+    echo "  bundled doom1.wad ($(stat -c%s "$WAD_SRC") bytes)"
+else
+    echo "  WARNING: $WAD_SRC missing; jar will not contain doom1.wad"
+fi
+
 JAR_OUT="$OUT/Doom.jar"
-( cd "$JAR_DIR" && zip -q -r -X "$JAR_OUT" META-INF doom icon.png )
+( cd "$JAR_DIR" && zip -q -r -X "$JAR_OUT" META-INF . )
 
 echo "[4/4] writing JAD..."
 JAR_SIZE=$(stat -c%s "$JAR_OUT")

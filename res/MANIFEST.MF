@@ -3,7 +3,7 @@ MIDlet-1: Doom, /icon.png, doom.DoomMIDlet
 MIDlet-Name: Doom J2ME
 MIDlet-Vendor: Devin (j92580498-max)
 MIDlet-Version: 1.0.0
-MIDlet-Description: Doom-style FPS for Sony Ericsson S500i and other JTWI phones.
+MIDlet-Description: Doom on J2ME (real WAD loader + BSP renderer).
 MIDlet-Icon: /icon.png
 MIDlet-Permissions: 
 MicroEdition-Configuration: CLDC-1.1

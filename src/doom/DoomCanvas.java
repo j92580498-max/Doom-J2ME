@@ -1,52 +1,59 @@
 package doom;
 
+import java.io.InputStream;
 import javax.microedition.lcdui.Font;
 import javax.microedition.lcdui.Graphics;
 import javax.microedition.lcdui.game.GameCanvas;
+import p.MapData;
+import p.Player;
+import r.Renderer;
+import wad.Wad;
 
 /**
- * GameCanvas that hosts the renderer, the input poller, and the game thread.
+ * Main game canvas. Loads the bundled doom1.wad, parses E1M1, drives the
+ * BSP renderer at the canvas's native resolution.
  *
- * The render area is fixed at 240x320 (S500i native resolution). The 3D
- * viewport occupies the top portion of the screen and the HUD draws the
- * status bar on the bottom.
+ * Keyboard mapping (Sony Ericsson S500i / standard keypad):
+ *   2 / UP    : forward
+ *   8 / DOWN  : backward
+ *   4 / LEFT  : turn left
+ *   6 / RIGHT : turn right
+ *   1         : strafe left
+ *   3         : strafe right
+ *   5 / FIRE  : fire (placeholder)
+ *   0         : use / open
+ *   #         : quit
  */
 public final class DoomCanvas extends GameCanvas implements Runnable {
-
-    private static final int VIEW_W = 240;
-    private static final int VIEW_H = 200;
-    private static final int SCREEN_H = 320;
-    private static final int HUD_H = SCREEN_H - VIEW_H;
+    private static final boolean SUPPRESS_KEY_EVENTS = false;
 
     private final DoomMIDlet midlet;
-    private final Engine engine;
-    private final World world;
-    private final Player player;
-    private final Hud hud;
-    private final int[] frame;
-
     private Thread thread;
     private volatile boolean running;
-    private long lastFrameNanos;
+    private long lastFrameMs;
 
-    private int menuIndex;
+    private MapData map;
+    private Player player;
+    private Renderer renderer;
+    private int[] frame;
+    private int rWidth;
+    private int rHeight;
+    private String errorMsg;
     private boolean inMenu = true;
-    private boolean gameOver;
+    private int menuItem;
+    private static final String[] MENU = {
+            "NEW GAME",
+            "QUIT",
+    };
 
-    public DoomCanvas(DoomMIDlet midletRef) {
-        super(false);
-        this.midlet = midletRef;
+    public DoomCanvas(DoomMIDlet m) {
+        super(SUPPRESS_KEY_EVENTS);
+        this.midlet = m;
         setFullScreenMode(true);
-
-        this.world = new World();
-        this.player = new Player(world.spawnX(), world.spawnY(), world.spawnAngle());
-        this.frame = new int[VIEW_W * VIEW_H];
-        this.engine = new Engine(VIEW_W, VIEW_H, frame, world);
-        this.hud = new Hud(VIEW_W, HUD_H);
     }
 
     public void start() {
-        if (thread != null) {
+        if (running) {
             return;
         }
         running = true;
@@ -67,183 +74,181 @@ public final class DoomCanvas extends GameCanvas implements Runnable {
     }
 
     public void run() {
-        lastFrameNanos = System.currentTimeMillis();
+        try {
+            loadWad();
+        } catch (Throwable t) {
+            errorMsg = "wad: " + t.getMessage();
+        }
+        lastFrameMs = System.currentTimeMillis();
         while (running) {
             long now = System.currentTimeMillis();
-            int dtMs = (int) (now - lastFrameNanos);
-            if (dtMs < 1) {
-                dtMs = 1;
+            int dt = (int) (now - lastFrameMs);
+            if (dt < 1) dt = 1;
+            if (dt > 100) dt = 100;
+            lastFrameMs = now;
+            try {
+                if (errorMsg != null) {
+                    drawError();
+                } else if (inMenu) {
+                    handleMenuKeys();
+                    drawMenu();
+                } else {
+                    int keys = pollKeys();
+                    player.update(dt, keys, map);
+                    renderer.render(player);
+                    blit();
+                }
+            } catch (Throwable t) {
+                errorMsg = "render: " + t.getMessage();
             }
-            if (dtMs > 100) {
-                dtMs = 100;
-            }
-            lastFrameNanos = now;
+            sleepFor(15);
+        }
+    }
 
-            if (inMenu) {
-                handleMenuInput();
-                drawMenu();
-            } else if (gameOver) {
-                handleGameOverInput();
-                drawGameOver();
+    private void sleepFor(int ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+        }
+    }
+
+    private void loadWad() throws Exception {
+        InputStream in = getClass().getResourceAsStream("/doom1.wad");
+        if (in == null) {
+            throw new RuntimeException("doom1.wad not found in jar");
+        }
+        Wad w = new Wad(in);
+        in.close();
+        map = new MapData();
+        map.loadMap(w, "E1M1");
+        // find player1 spawn
+        int sx = 0, sy = 0, sang = 0;
+        for (int i = 0; i < map.numThings; i++) {
+            if (map.thingType[i] == 1) {
+                sx = map.thingX[i];
+                sy = map.thingY[i];
+                sang = map.thingAngle[i];
+                break;
+            }
+        }
+        int sect = sectorAt(map, sx, sy);
+        int floorH = map.sectFloorH[sect];
+        player = new Player();
+        player.spawnAt(sx, sy, sang, floorH);
+        // size the render buffer to the canvas
+        rWidth = getWidth();
+        rHeight = getHeight() - 24; // leave room for HUD strip
+        if (rWidth < 32) rWidth = 32;
+        if (rHeight < 32) rHeight = 32;
+        frame = new int[rWidth * rHeight];
+        renderer = new Renderer(rWidth, rHeight, frame, map);
+    }
+
+    private static int sectorAt(MapData m, int x, int y) {
+        int node = m.numNodes - 1;
+        while (!MapData.isSubsectorRef(node)) {
+            int nx = m.nodeX[node];
+            int ny = m.nodeY[node];
+            int ndx = m.nodeDx[node];
+            int ndy = m.nodeDy[node];
+            long cross = (long) (x - nx) * ndy - (long) (y - ny) * ndx;
+            node = cross < 0 ? m.nodeChildR[node] : m.nodeChildL[node];
+        }
+        int sub = MapData.subsectorIndex(node);
+        int seg0 = m.ssecFirst[sub];
+        int line = m.segLine[seg0];
+        int sideIdx = m.segSide[seg0] == 0 ? m.lineSideFront[line] : m.lineSideBack[line];
+        return m.sideSector[sideIdx];
+    }
+
+    private int pollKeys() {
+        int g = getKeyStates();
+        int out = 0;
+        if ((g & GameCanvas.UP_PRESSED) != 0)    out |= Player.KEY_UP;
+        if ((g & GameCanvas.DOWN_PRESSED) != 0)  out |= Player.KEY_DOWN;
+        if ((g & GameCanvas.LEFT_PRESSED) != 0)  out |= Player.KEY_LEFT;
+        if ((g & GameCanvas.RIGHT_PRESSED) != 0) out |= Player.KEY_RIGHT;
+        if ((g & GameCanvas.FIRE_PRESSED) != 0)  out |= Player.KEY_FIRE;
+        return out;
+    }
+
+    private void handleMenuKeys() {
+        int g = getKeyStates();
+        if ((g & GameCanvas.UP_PRESSED) != 0) {
+            if (menuItem > 0) menuItem--;
+            sleepFor(120);
+        } else if ((g & GameCanvas.DOWN_PRESSED) != 0) {
+            if (menuItem < MENU.length - 1) menuItem++;
+            sleepFor(120);
+        } else if ((g & GameCanvas.FIRE_PRESSED) != 0) {
+            if (menuItem == 0) {
+                inMenu = false;
             } else {
-                int keys = getKeyStates();
-                player.update(dtMs, keys, world);
-                world.update(dtMs, player);
-                if (player.health <= 0) {
-                    gameOver = true;
-                }
-                engine.render(player);
-                blit();
+                midlet.quit();
             }
-
-            long elapsed = System.currentTimeMillis() - now;
-            long sleep = 33L - elapsed;
-            if (sleep > 0) {
-                try {
-                    Thread.sleep(sleep);
-                } catch (InterruptedException ignored) {
-                }
-            }
+            sleepFor(150);
         }
     }
 
     private void blit() {
         Graphics g = getGraphics();
-        g.drawRGB(frame, 0, VIEW_W, 0, 0, VIEW_W, VIEW_H, false);
-        hud.draw(g, 0, VIEW_H, player, world);
+        // 3D view
+        g.drawRGB(frame, 0, rWidth, 0, 0, rWidth, rHeight, false);
+        // simple HUD strip (placeholder until we have STBAR from WAD)
+        int h = getHeight();
+        int w = getWidth();
+        g.setColor(0x202020);
+        g.fillRect(0, rHeight, w, h - rHeight);
+        g.setColor(0xC0C0C0);
+        g.setFont(Font.getFont(Font.FACE_MONOSPACE, Font.STYLE_BOLD, Font.SIZE_SMALL));
+        g.drawString("HEALTH 100   AMMO 50", 2, rHeight + 2, Graphics.TOP | Graphics.LEFT);
         flushGraphics();
-    }
-
-    private void handleMenuInput() {
-        int keys = getKeyStates();
-        if ((keys & UP_PRESSED) != 0) {
-            menuIndex = (menuIndex + 2) % 3;
-        } else if ((keys & DOWN_PRESSED) != 0) {
-            menuIndex = (menuIndex + 1) % 3;
-        }
-        if ((keys & FIRE_PRESSED) != 0) {
-            if (menuIndex == 0) {
-                inMenu = false;
-            } else if (menuIndex == 1) {
-                player.reset(world.spawnX(), world.spawnY(), world.spawnAngle());
-                world.reset();
-                inMenu = false;
-            } else {
-                midlet.quit();
-                return;
-            }
-            try {
-                Thread.sleep(180);
-            } catch (InterruptedException ignored) {
-            }
-        }
-    }
-
-    private void handleGameOverInput() {
-        int keys = getKeyStates();
-        if ((keys & FIRE_PRESSED) != 0) {
-            player.reset(world.spawnX(), world.spawnY(), world.spawnAngle());
-            world.reset();
-            gameOver = false;
-            try {
-                Thread.sleep(180);
-            } catch (InterruptedException ignored) {
-            }
-        }
     }
 
     private void drawMenu() {
         Graphics g = getGraphics();
+        int w = getWidth();
+        int h = getHeight();
         g.setColor(0x000000);
-        g.fillRect(0, 0, VIEW_W, SCREEN_H);
-
-        Font big = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_BOLD, Font.SIZE_LARGE);
-        Font med = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_PLAIN, Font.SIZE_MEDIUM);
-        Font small = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_PLAIN, Font.SIZE_SMALL);
-
-        g.setColor(0xCC1111);
-        g.setFont(big);
-        g.drawString("DOOM", VIEW_W / 2, 30, Graphics.TOP | Graphics.HCENTER);
-        g.setColor(0x888888);
-        g.setFont(small);
-        g.drawString("J2ME port for S500i", VIEW_W / 2, 60, Graphics.TOP | Graphics.HCENTER);
-
-        String[] items = { "CONTINUE", "NEW GAME", "QUIT" };
-        g.setFont(med);
-        for (int i = 0; i < items.length; i++) {
-            g.setColor(i == menuIndex ? 0xFFCC00 : 0xCCCCCC);
-            String label = (i == menuIndex ? "> " : "  ") + items[i];
-            g.drawString(label, VIEW_W / 2, 130 + i * 25, Graphics.TOP | Graphics.HCENTER);
+        g.fillRect(0, 0, w, h);
+        g.setColor(0xC00000);
+        g.setFont(Font.getFont(Font.FACE_PROPORTIONAL, Font.STYLE_BOLD, Font.SIZE_LARGE));
+        String title = "DOOM";
+        Font f = g.getFont();
+        g.drawString(title, (w - f.stringWidth(title)) / 2, 16,
+                Graphics.TOP | Graphics.LEFT);
+        g.setFont(Font.getFont(Font.FACE_PROPORTIONAL, Font.STYLE_BOLD, Font.SIZE_MEDIUM));
+        f = g.getFont();
+        int y = h / 2;
+        for (int i = 0; i < MENU.length; i++) {
+            String s = MENU[i];
+            if (i == menuItem) {
+                s = "> " + s + " <";
+            }
+            g.setColor(i == menuItem ? 0xffffff : 0x808080);
+            g.drawString(s, (w - f.stringWidth(s)) / 2, y + i * 18,
+                    Graphics.TOP | Graphics.LEFT);
         }
-
-        g.setColor(0x555555);
-        g.setFont(small);
-        g.drawString("2/8 move  4/6 turn", VIEW_W / 2, 240, Graphics.TOP | Graphics.HCENTER);
-        g.drawString("*/# strafe   5 shoot", VIEW_W / 2, 258, Graphics.TOP | Graphics.HCENTER);
-        g.drawString("0 open door  7 map", VIEW_W / 2, 276, Graphics.TOP | Graphics.HCENTER);
+        g.setColor(0x606060);
+        g.setFont(Font.getFont(Font.FACE_PROPORTIONAL, Font.STYLE_PLAIN, Font.SIZE_SMALL));
+        f = g.getFont();
+        String hint = "FIRE = select";
+        g.drawString(hint, (w - f.stringWidth(hint)) / 2, h - 18,
+                Graphics.TOP | Graphics.LEFT);
         flushGraphics();
     }
 
-    private void drawGameOver() {
+    private void drawError() {
         Graphics g = getGraphics();
-        g.setColor(0);
-        g.fillRect(0, 0, VIEW_W, SCREEN_H);
-        Font big = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_BOLD, Font.SIZE_LARGE);
-        Font small = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_PLAIN, Font.SIZE_SMALL);
-        g.setColor(0xCC0000);
-        g.setFont(big);
-        g.drawString("YOU DIED", VIEW_W / 2, SCREEN_H / 2 - 30, Graphics.TOP | Graphics.HCENTER);
-        g.setColor(0xAAAAAA);
-        g.setFont(small);
-        g.drawString("press 5 to restart", VIEW_W / 2, SCREEN_H / 2 + 10, Graphics.TOP | Graphics.HCENTER);
+        int w = getWidth();
+        int h = getHeight();
+        g.setColor(0x000000);
+        g.fillRect(0, 0, w, h);
+        g.setColor(0xff0000);
+        g.setFont(Font.getFont(Font.FACE_MONOSPACE, Font.STYLE_PLAIN, Font.SIZE_SMALL));
+        g.drawString("ERROR", 4, 4, Graphics.TOP | Graphics.LEFT);
+        g.setColor(0xffffff);
+        g.drawString(errorMsg, 4, 24, Graphics.TOP | Graphics.LEFT);
         flushGraphics();
-    }
-
-    protected void keyPressed(int keyCode) {
-        int game = -1;
-        try {
-            game = getGameAction(keyCode);
-        } catch (IllegalArgumentException ignored) {
-        }
-
-        if (inMenu) {
-            if (game == UP) {
-                menuIndex = (menuIndex + 2) % 3;
-            } else if (game == DOWN) {
-                menuIndex = (menuIndex + 1) % 3;
-            } else if (game == FIRE || keyCode == KEY_NUM5) {
-                if (menuIndex == 0) {
-                    inMenu = false;
-                } else if (menuIndex == 1) {
-                    player.reset(world.spawnX(), world.spawnY(), world.spawnAngle());
-                    world.reset();
-                    inMenu = false;
-                } else {
-                    midlet.quit();
-                }
-            }
-            return;
-        }
-
-        if (gameOver) {
-            if (game == FIRE || keyCode == KEY_NUM5) {
-                player.reset(world.spawnX(), world.spawnY(), world.spawnAngle());
-                world.reset();
-                gameOver = false;
-            }
-            return;
-        }
-
-        if (game == FIRE || keyCode == KEY_NUM5) {
-            player.fire(world);
-        } else if (keyCode == KEY_NUM0) {
-            player.useDoor(world);
-        } else if (keyCode == KEY_NUM7) {
-            hud.toggleMap();
-        } else if (keyCode == KEY_STAR) {
-            player.strafeStep(world, false);
-        } else if (keyCode == KEY_POUND) {
-            player.strafeStep(world, true);
-        }
     }
 }

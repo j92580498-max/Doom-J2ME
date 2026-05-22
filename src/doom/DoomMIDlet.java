@@ -3,14 +3,7 @@ package doom;
 import javax.microedition.lcdui.Display;
 import javax.microedition.midlet.MIDlet;
 
-/**
- * MIDlet entry point for the Doom-style J2ME engine.
- *
- * Targeted at Sony Ericsson S500i (Java Platform 8, MIDP 2.0, CLDC 1.1,
- * 240x320 portrait display).
- */
 public final class DoomMIDlet extends MIDlet {
-
     private DoomCanvas canvas;
 
     protected void startApp() {
